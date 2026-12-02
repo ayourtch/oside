@@ -3619,7 +3619,7 @@ fn format_asn1_object(obj: &ASN1Object, indent: usize) -> String {
 /// USM Authentication and Privacy algorithms
 pub mod usm_crypto {
     use super::*;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, Mac, KeyInit};
     use md5::Md5;
     use sha1::Sha1;
 
@@ -3901,7 +3901,7 @@ pub mod usm_crypto {
                 PrivAlgorithm::None => Ok(plaintext.to_vec()),
                 PrivAlgorithm::DesCbc => {
                     use cbc::Encryptor;
-                    use cipher::{BlockEncryptMut, KeyIvInit};
+                    use cipher::{BlockModeEncrypt, KeyIvInit};
                     use des::Des;
 
                     type DesCbcEnc = Encryptor<Des>;
@@ -3913,8 +3913,13 @@ pub mod usm_crypto {
                         return Err("DES IV must be exactly 8 bytes".to_string());
                     }
 
-                    let cipher = DesCbcEnc::new_from_slices(&key[..8], iv)
-                        .map_err(|e| format!("Failed to create DES cipher: {:?}", e))?;
+                    let mut key_arr = [0u8; 8];
+                    key_arr.copy_from_slice(&key[..8]);
+                    let mut iv_arr = [0u8; 8];
+                    iv_arr.copy_from_slice(iv);
+                    let key_arr = cipher::array::Array::from(key_arr);
+                    let iv_arr = cipher::array::Array::from(iv_arr);
+                    let cipher = DesCbcEnc::new(&key_arr, &iv_arr);
 
                     let mut buffer = plaintext.to_vec();
                     // Reserve space for padding (up to one block)
@@ -3934,7 +3939,7 @@ pub mod usm_crypto {
                     );
 
                     let ciphertext = cipher
-                        .encrypt_padded_mut::<cipher::block_padding::Pkcs7>(
+                        .encrypt_padded::<cipher::block_padding::Pkcs7>(
                             &mut buffer,
                             ciphertext_len,
                         )
@@ -3952,7 +3957,7 @@ pub mod usm_crypto {
                 PrivAlgorithm::Aes128 => {
                     use aes::Aes128;
                     use cfb_mode::Encryptor;
-                    use cipher::{AsyncStreamCipher, KeyIvInit};
+                    use cipher::KeyIvInit;
 
                     type Aes128CfbEnc = Encryptor<Aes128>;
 
@@ -3963,8 +3968,13 @@ pub mod usm_crypto {
                         return Err("AES IV must be exactly 16 bytes".to_string());
                     }
 
-                    let mut cipher = Aes128CfbEnc::new_from_slices(key, iv)
-                        .map_err(|e| format!("Failed to create AES CFB cipher: {:?}", e))?;
+                    let mut key_arr = [0u8; 16];
+                    key_arr.copy_from_slice(key);
+                    let mut iv_arr = [0u8; 16];
+                    iv_arr.copy_from_slice(iv);
+                    let key_arr = cipher::array::Array::from(key_arr);
+                    let iv_arr = cipher::array::Array::from(iv_arr);
+                    let mut cipher = Aes128CfbEnc::new(&key_arr, &iv_arr);
 
                     let mut ciphertext = plaintext.to_vec();
                     cipher.encrypt(&mut ciphertext);
@@ -3980,7 +3990,7 @@ pub mod usm_crypto {
                 PrivAlgorithm::None => Ok(ciphertext.to_vec()),
                 PrivAlgorithm::DesCbc => {
                     use cbc::Decryptor;
-                    use cipher::{BlockDecryptMut, KeyIvInit};
+                    use cipher::{BlockModeDecrypt, KeyIvInit};
                     use des::Des;
 
                     type DesCbcDec = Decryptor<Des>;
@@ -4000,8 +4010,13 @@ pub mod usm_crypto {
                         return Err("DES ciphertext length must be multiple of 8".to_string());
                     }
 
-                    let cipher = DesCbcDec::new_from_slices(&key[..8], iv)
-                        .map_err(|e| format!("Failed to create DES cipher: {:?}", e))?;
+                    let mut key_arr = [0u8; 8];
+                    key_arr.copy_from_slice(&key[..8]);
+                    let mut iv_arr = [0u8; 8];
+                    iv_arr.copy_from_slice(iv);
+                    let key_arr = cipher::array::Array::from(key_arr);
+                    let iv_arr = cipher::array::Array::from(iv_arr);
+                    let cipher = DesCbcDec::new(&key_arr, &iv_arr);
 
                     let mut plaintext = ciphertext.to_vec();
                     /*
@@ -4009,7 +4024,7 @@ pub mod usm_crypto {
                     THIS GIVES INCORRECT LENGTH PLAINTEXT, DO NOT USE
 
                                         // First try with PKCS7 padding
-                                        match cipher.decrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut plaintext)
+                                        match cipher.decrypt_padded::<cipher::block_padding::Pkcs7>(&mut plaintext)
                                         {
                                             Ok(decrypted_data) => {
                                                 debug!("PKCS7 padding decryption succeeded, length: {}", decrypted_data.len());
@@ -4023,12 +4038,14 @@ pub mod usm_crypto {
 
                     // Fallback: Raw decryption without padding validation
                     let mut raw_buffer = ciphertext.to_vec();
-                    let mut cipher_raw = DesCbcDec::new_from_slices(&key[..8], iv).unwrap();
+                    let mut cipher_raw = DesCbcDec::new(&key_arr, &iv_arr);
 
                     // Decrypt each 8-byte block manually
                     for chunk in raw_buffer.chunks_exact_mut(8) {
-                        let block = cipher::generic_array::GenericArray::from_mut_slice(chunk);
-                        cipher_raw.decrypt_block_mut(block);
+                        let mut block = cipher::array::Array::<u8, cipher::array::typenum::U8>::from([0u8; 8]);
+                        block.copy_from_slice(chunk);
+                        cipher_raw.decrypt_block(&mut block);
+                        chunk.copy_from_slice(&block);
                     }
 
                     debug!("Raw decryption completed");
@@ -4052,7 +4069,7 @@ pub mod usm_crypto {
                 PrivAlgorithm::Aes128 => {
                     use aes::Aes128;
                     use cfb_mode::Decryptor;
-                    use cipher::{AsyncStreamCipher, KeyIvInit};
+                    use cipher::KeyIvInit;
 
                     type Aes128CfbDec = Decryptor<Aes128>;
 
@@ -4063,8 +4080,13 @@ pub mod usm_crypto {
                         return Err("AES IV must be exactly 16 bytes".to_string());
                     }
 
-                    let mut cipher = Aes128CfbDec::new_from_slices(key, iv)
-                        .map_err(|e| format!("Failed to create AES CFB cipher: {:?}", e))?;
+                    let mut key_arr = [0u8; 16];
+                    key_arr.copy_from_slice(key);
+                    let mut iv_arr = [0u8; 16];
+                    iv_arr.copy_from_slice(iv);
+                    let key_arr = cipher::array::Array::from(key_arr);
+                    let iv_arr = cipher::array::Array::from(iv_arr);
+                    let mut cipher = Aes128CfbDec::new(&key_arr, &iv_arr);
 
                     let mut plaintext = ciphertext.to_vec();
                     cipher.decrypt(&mut plaintext);
